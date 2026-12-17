@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+:root {
+  --ui-text-primary: #e8e8ea; --ui-text-secondary: #b3b4ba; --ui-text-tertiary: #86878f;
+  --ui-bg-primary: #17181b; --ui-bg-quinary: #26282d; --ui-stroke-tertiary: #2f3138;
+  --ui-accent: #4c8dff; --ui-chat-surface-background: #131417; --chrome-action-hover: rgba(255,255,255,.08);
+  --titlebar-height: 0px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #0c0d0f; font-family: -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; padding: 24px; }
+.wrap { width: 980px; padding: 0; }
+.tag { color: #7d7f88; font-size: 11px; margin: 0 0 8px 2px; }
+.fake-chat { position: relative; width: 980px; height: 252px; border-radius: 14px; overflow: hidden;
+  background: var(--ui-chat-surface-background); border: 1px solid #26282d; }
+.fake-thread { position: absolute; inset: 0; padding: 54px 26px 0; }
+.fake-msg { margin: 0 0 16px; font-size: 13px; line-height: 1.55; }
+.fake-q { align-self: flex-end; margin-left: auto; width: fit-content; max-width: 520px; background: #23262d;
+  color: #e8e8ea; padding: 9px 13px; border-radius: 12px; }
+.fake-a { color: #b3b4ba; max-width: 700px; }
+
+[data-chat-surface][data-ct-topbar='true'] {
+  --ct-topbar-height: 36px;
+}
+:root[data-shell='portal'] [data-chat-surface][data-ct-topbar='true'] {
+  --portal-stage-header-height: var(--ct-topbar-height, 36px);
+}
+:root[data-shell='portal'] [data-chat-surface][data-ct-topbar='true'] .chat-agent-chip-anchor:not([data-placement='band']) {
+  inset-block-start: calc(var(--ct-topbar-height, 36px) + var(--portal-space-compact, 8px));
+}
+:root:not([data-shell='portal']) [data-chat-surface][data-ct-topbar='true'] [data-slot='aui_thread-content'] {
+  padding-top: calc(var(--titlebar-height, 0px) + var(--ct-topbar-height, 36px) - 0.5rem);
+  --sticky-human-top: calc(var(--ct-topbar-height, 36px) + 0.23rem);
+}
+.ct-probe {
+  display: none;
+}
+.ct-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--ct-topbar-height, 36px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  font-size: 12px;
+  color: var(--ui-text-primary);
+  background: color-mix(in srgb, var(--ui-chat-surface-background, var(--ui-bg-primary, transparent)) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--ui-stroke-tertiary);
+  transition: opacity .15s ease;
+}
+.ct-bar[data-unfocused='true'] {
+  opacity: .72;
+}
+.ct-bar[data-unfocused='true']:hover,
+.ct-bar[data-unfocused='true']:focus-within {
+  opacity: 1;
+}
+.ct-bar-list {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 0 2px;
+}
+.ct-bar-list::-webkit-scrollbar {
+  display: none;
+}
+.ct-bar-list[data-fade-left='true']:not([data-fade-right='true']) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+}
+.ct-bar-list[data-fade-right='true']:not([data-fade-left='true']) {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+}
+.ct-bar-list[data-fade-left='true'][data-fade-right='true'] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+.ct-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  max-width: 148px;
+  flex: 0 0 auto;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease, opacity .12s ease;
+}
+.ct-chip:hover {
+  background: var(--chrome-action-hover);
+  color: var(--ui-text-primary);
+}
+.ct-chip[data-active='true'] {
+  background: color-mix(in srgb, var(--ui-accent) 14%, transparent);
+  color: var(--ui-text-primary);
+  font-weight: 500;
+}
+.ct-chip[data-active='true']:hover {
+  background: color-mix(in srgb, var(--ui-accent) 18%, transparent);
+}
+.ct-chip:focus-visible {
+  outline: 1px solid var(--ui-accent);
+  outline-offset: -1px;
+}
+.ct-chip-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  flex: none;
+  border-radius: 999px;
+  font-size: 9.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-tertiary);
+  background: var(--ui-bg-quinary, var(--chrome-action-hover));
+  border: 1px solid var(--ui-stroke-tertiary);
+  transition: background-color .12s ease, color .12s ease, border-color .12s ease;
+}
+.ct-chip[data-active='true'] .ct-chip-n {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: #fff;
+  font-weight: 600;
+}
+.ct-chip[data-jumping='true'] .ct-chip-n {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+  animation: ct-pulse .75s ease-in-out infinite;
+}
+.ct-chip[data-active='true'][data-jumping='true'] .ct-chip-n {
+  color: #fff;
+}
+.ct-chip-t {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ct-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding-left: 6px;
+  border-left: 1px solid var(--ui-stroke-tertiary);
+}
+.ct-pos {
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--ui-text-tertiary);
+  font-variant-numeric: tabular-nums;
+  padding: 0 3px;
+  user-select: none;
+}
+.ct-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ui-text-tertiary);
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease;
+}
+.ct-btn:hover:not(:disabled) {
+  background: var(--chrome-action-hover);
+  color: var(--ui-text-primary);
+}
+.ct-btn:disabled {
+  opacity: .32;
+  cursor: default;
+}
+.ct-btn:focus-visible {
+  outline: 1px solid var(--ui-accent);
+  outline-offset: -1px;
+}
+@keyframes ct-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ct-bar, .ct-chip, .ct-chip-n, .ct-btn { transition: none; }
+  .ct-chip[data-jumping='true'] .ct-chip-n { animation: none; }
+}
+
+/* fixture-only helpers (not part of the plugin stylesheet) */
+.ct-chev { width: 13px; height: 13px; display: block; }
+body { background: #0c0d0f; }
+</style></head>
+<body>
+<p class="tag">Synthetic fixture preview — fictional conversation, demonstration theme variables (not a live screenshot)</p>
+<div class="wrap">
+  <div class="fake-chat" data-chat-surface data-ct-topbar="true">
+    <div class="ct-bar" aria-label="Timeline">
+      <div class="ct-bar-list">
+        <button class="ct-chip" data-ct-key="row:1"><span class="ct-chip-n">1</span><span class="ct-chip-t">把这段 Python 脚本改成异步下载</span></button>
+        <button class="ct-chip" data-ct-key="row:2" data-active="true"><span class="ct-chip-n">2</span><span class="ct-chip-t">解释一下 TaskGroup 的错误处理</span></button>
+        <button class="ct-chip" data-ct-key="row:3"><span class="ct-chip-n">3</span><span class="ct-chip-t">给下载器加上重试和超时</span></button>
+        <button class="ct-chip" data-ct-key="row:4"><span class="ct-chip-n">4</span><span class="ct-chip-t">写一个最小测试用例</span></button>
+        <button class="ct-chip" data-ct-key="row:5"><span class="ct-chip-n">5</span><span class="ct-chip-t">整理成 README</span></button>
+      </div>
+      <div class="ct-tools">
+        <span class="ct-pos">2/5</span>
+        <button class="ct-btn" aria-label="Previous prompt"><svg class="ct-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg></button>
+        <button class="ct-btn" aria-label="Next prompt"><svg class="ct-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+      </div>
+    </div>
+    <div class="fake-thread">
+      <div class="fake-msg fake-q">解释一下 TaskGroup 的错误处理</div>
+      <div class="fake-msg fake-a">In a TaskGroup, if one child raises, the group cancels the remaining tasks and re-raises the first error as an ExceptionGroup (Python 3.11+), so you catch it with <code>except*</code>.</div>
+      <div class="fake-msg fake-q">给下载器加上重试和超时</div>
+    </div>
+  </div>
+</div>
+</body></html>
