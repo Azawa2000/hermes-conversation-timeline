@@ -16,6 +16,7 @@
  *    不遮挡消息内容，离开对话或无条目时立即归零；
  *  - 支持点击 chip 精准跳转（派发 `hermes:timeline-reveal` 并按顶栏高度修正落点）、
  *    跟随阅读位置高亮与自动滚入视野、滚轮横滚、边缘渐隐提示以及上/下一条快捷跳转；
+ *  - 发送时从当前会话已渲染的用户气泡即时补齐提问，历史返回后按提交标识合并；
  *  - 监听 `message.start` / `message.complete` / `session.updated` / `gateway.ready` 与
  *    当前对话 `busy` 状态切换，按会话精准刷新，不互相惊群。
  */
@@ -329,6 +330,7 @@ function toEntries(messages) {
     entries.push({
       key: rowId !== null ? `row:${rowId}` : `tmp:${entries.length}:${text.slice(0, 24)}`,
       rowId,
+      messageId: submissionMessageId(message.display_metadata),
       preview: previewOf(text),
       full: text,
       timestamp: typeof message.timestamp === 'number' ? message.timestamp : null
@@ -336,6 +338,119 @@ function toEntries(messages) {
   }
 
   return entries
+}
+
+function submissionMessageId(metadata) {
+  try {
+    const value = typeof metadata === 'string' ? JSON.parse(metadata) : metadata
+    return typeof value?.submission_id === 'string' && value.submission_id ? `user-${value.submission_id}` : null
+  } catch {
+    return null
+  }
+}
+
+const USER_ROOT = '[data-slot="aui_user-message-root"][data-message-id]'
+const USER_TEXT = '[data-slot="aui_user-message-text"]'
+const HISTORY_ID = /^(?:history:|history-synthetic-user-row-)(\d+)$/
+
+// 仅关心用户气泡的挂载、撤回和内容变化，输入框和流式回答不触发提问扫描。
+function touchesPrompt(change) {
+  if (change.target.closest?.(USER_ROOT)) return true
+  if (change.type === 'attributes') return change.target.matches('[data-slot="aui_user-message-root"]')
+  return [...change.addedNodes, ...change.removedNodes].some(
+    node => node.nodeType === 1 && (node.matches(USER_ROOT) || node.querySelector(USER_ROOT))
+  )
+}
+
+function useLivePrompts(rootRef, scope, busy, saved) {
+  const [snapshot, setSnapshot] = useState(null)
+  const savedCount = useRef(0)
+  useLayoutEffect(() => {
+    savedCount.current = saved.length
+  }, [saved])
+
+  useLayoutEffect(() => {
+    const surface = rootRef.current?.closest('[data-chat-surface]')
+    if (!scope || !surface) {
+      setSnapshot(null)
+      return
+    }
+
+    const read = () => {
+      const viewport = resolveOwnViewport(surface)
+      const prompts = new Map()
+      let anchor = null
+      for (const node of viewport?.querySelectorAll(USER_ROOT) ?? []) {
+        const id = node.dataset.messageId
+        const row = HISTORY_ID.exec(id)
+        if (row) {
+          anchor = Number(row[1])
+          prompts.clear()
+          continue
+        }
+        if (!id.startsWith('user-') || id.startsWith('user-queued-')) continue
+        const text = node.querySelector(USER_TEXT)?.textContent?.trim()
+        if (!text || PROCESS_NOTIFICATION_RE.test(text)) continue
+        prompts.set(id, text)
+      }
+      const count = savedCount.current
+      setSnapshot(prev => {
+        const same = prev?.scope === scope
+        const old = same ? prev.prompts : []
+        const byId = new Map(old.map(item => [item.id, item]))
+        const next = Array.from(prompts, ([id, text]) => {
+          const prior = byId.get(id)
+          // 新气泡只能对应其出现之后新增的历史行，连续两次“继续”也应各占一条。
+          const floor = prior?.floor ?? (same ? count : 0)
+          return { id, text, floor, live: prior?.live ?? (busy || same) }
+        })
+        if (
+          same && prev.anchor === anchor && old.length === next.length &&
+          next.every((p, i) => p.id === old[i].id && p.text === old[i].text)
+        ) {
+          return prev
+        }
+        return { scope, anchor, prompts: next }
+      })
+    }
+
+    read()
+    const observer = new MutationObserver(changes => {
+      if (changes.some(touchesPrompt)) read()
+    })
+    observer.observe(surface, { childList: true, subtree: true, attributeFilter: ['data-message-id'] })
+    return () => observer.disconnect()
+  }, [rootRef, scope, busy])
+
+  return useMemo(() => {
+    if (!scope || snapshot?.scope !== scope || !snapshot.prompts.length) return saved
+    const entries = saved.slice()
+    const byId = new Map()
+    saved.forEach((entry, index) => {
+      if (entry.messageId) byId.set(entry.messageId, index)
+    })
+    let cursor = snapshot.anchor === null ? 0 : saved.findIndex(e => e.rowId === snapshot.anchor) + 1
+    for (const { id, text, floor, live } of snapshot.prompts) {
+      const preview = previewOf(text)
+      let at = byId.get(id) ?? -1
+      if (at < 0) {
+        // 兼容没有提交标识的记录，按出现顺序逐条匹配，每条历史最多使用一次。
+        for (let i = Math.max(cursor, floor); i < saved.length; i++) {
+          if (!saved[i].messageId && saved[i].preview === preview) {
+            at = i
+            break
+          }
+        }
+      }
+      if (at >= 0) {
+        cursor = at + 1
+        entries[at] = { ...saved[at], messageId: id }
+      } else if (live) {
+        entries.push({ key: `live:${id}`, messageId: id, rowId: null, preview, full: text, timestamp: null })
+      }
+    }
+    return entries
+  }, [saved, scope, snapshot])
 }
 
 function isAmbientOwner(owner) {
@@ -421,16 +536,20 @@ function readActiveIndex(surface, viewport, entries, topInset = BAR_HEIGHT) {
   const rail = surface.querySelector('[data-slot="thread-timeline"]')
   const tick = rail ? rail.querySelector('[data-timeline-id][aria-current="location"]') : null
 
-  if (!tick) {
-    if (viewport.dataset.following === 'true') {
-      return entries.length - 1
-    }
+  if (viewport.dataset.following === 'true' && (!tick || entries.at(-1).rowId === null)) {
+    return entries.length - 1
+  }
 
+  if (!tick) {
     const rowIndexMap = new Map()
 
     entries.forEach((entry, idx) => {
       if (entry.rowId !== null) {
-        rowIndexMap.set(String(entry.rowId), idx)
+        rowIndexMap.set(`history:${entry.rowId}`, idx)
+        rowIndexMap.set(`history-synthetic-user-row-${entry.rowId}`, idx)
+      }
+      if (entry.messageId) {
+        rowIndexMap.set(entry.messageId, idx)
       }
     })
 
@@ -443,13 +562,11 @@ function readActiveIndex(surface, viewport, entries, topInset = BAR_HEIGHT) {
 
       for (const node of nodes) {
         const mid = node.getAttribute('data-message-id') || ''
-        const match = /^history:(\d+)$/.exec(mid)
-
-        if (!match || !rowIndexMap.has(match[1])) {
+        if (!rowIndexMap.has(mid)) {
           continue
         }
 
-        const idx = rowIndexMap.get(match[1])
+        const idx = rowIndexMap.get(mid)
 
         if (firstRendered === -1) {
           firstRendered = idx
@@ -475,7 +592,9 @@ function readActiveIndex(surface, viewport, entries, topInset = BAR_HEIGHT) {
   }
 
   const id = tick.getAttribute('data-timeline-id') || ''
-  const match = /^history:(\d+)$/.exec(id)
+  const liveAt = entries.findIndex(entry => entry.messageId === id)
+  if (liveAt >= 0) return liveAt
+  const match = HISTORY_ID.exec(id)
 
   if (match) {
     const at = entries.findIndex(entry => entry.rowId !== null && String(entry.rowId) === match[1])
@@ -524,7 +643,7 @@ function readActiveIndex(surface, viewport, entries, topInset = BAR_HEIGHT) {
 async function performJump(entry, { surface, topInset = BAR_HEIGHT, jumpRef, setActiveKey, setJumpingKey }) {
   const viewport = resolveOwnViewport(surface)
 
-  if (!viewport || entry.rowId === null) {
+  if (!viewport || (entry.rowId === null && !entry.messageId)) {
     return
   }
 
@@ -578,8 +697,8 @@ async function performJump(entry, { surface, topInset = BAR_HEIGHT, jumpRef, set
     viewport.dispatchEvent(
       new CustomEvent(REVEAL_EVENT, {
         detail: {
-          id: `history:${entry.rowId}`,
-          rowId: entry.rowId,
+          id: entry.rowId === null ? entry.messageId : `history:${entry.rowId}`,
+          rowId: entry.rowId ?? undefined,
           signal: controller.signal,
           complete: finish
         }
@@ -658,7 +777,7 @@ function buildChipTitle(entry, index) {
  * - 严格绑定当前 ChatView 自己的 `chat.sessionId` 与 DOM surface；
  * - 新对话、空对话与 HUD 浮窗不渲染也不占位。
  */
-function TimelineOverlay() {
+function TimelineOverlay({ scheduleInvalidate }) {
   const t = usePluginI18n(ID)
   const chat = useChatOverlay()
   const runtimeId = chat.sessionId || null
@@ -675,10 +794,9 @@ function TimelineOverlay() {
   const listRef = useRef(null)
   const jumpRef = useRef(null)
   const prevBusyRef = useRef(chat.busy)
-  const busyRefreshTimerRef = useRef(0)
 
   // 当本对话切换 runtimeId 时清空之前锁定的 owner 与跳转状态。
-  useEffect(() => {
+  useLayoutEffect(() => {
     setPinnedOwner(null)
     setActiveKey(null)
     setJumpingKey(null)
@@ -717,33 +835,21 @@ function TimelineOverlay() {
     retry: 1
   })
 
-  const entries = useMemo(() => (queryEnabled ? toEntries(history.data?.messages) : []), [history.data, queryEnabled])
-  const visible = Boolean(queryEnabled && entries.length > 0)
+  const saved = useMemo(() => (queryEnabled ? toEntries(history.data?.messages) : []), [history.data, queryEnabled])
+  const scope = !chat.landing && !isHud && (runtimeId || chat.busy) ? historyKey : null
+  const entries = useLivePrompts(rootRef, scope, chat.busy, saved)
+  const visible = Boolean(scope && entries.length > 0)
 
-  // 组件卸载时中止残留跳转与定时器。
-  useEffect(
-    () => () => {
-      jumpRef.current?.abort()
-      window.clearTimeout(busyRefreshTimerRef.current)
-    },
-    []
-  )
+  useEffect(() => () => jumpRef.current?.abort(), [])
 
-  // 监测本对话的 busy 跳变（发送新提问或回复结束），确保多 profile/分屏也能及时刷新时间线。
+  // 同一轮的 busy 跳变和网关事件共用一个防抖计时器，分屏也只拉取一次。
   useEffect(() => {
     const prev = prevBusyRef.current
     prevBusyRef.current = chat.busy
-
-    if (prev === chat.busy || !runtimeId || chat.landing || isHud) {
-      return
+    if (prev !== chat.busy && queryEnabled) {
+      scheduleInvalidate({ session_id: runtimeId })
     }
-
-    window.clearTimeout(busyRefreshTimerRef.current)
-    busyRefreshTimerRef.current = window.setTimeout(() => {
-      busyRefreshTimerRef.current = 0
-      void queryClient.invalidateQueries({ queryKey: [ID, 'history', runtimeId] })
-    }, INVALIDATE_DEBOUNCE_MS)
-  }, [chat.busy, chat.landing, isHud, runtimeId])
+  }, [chat.busy, queryEnabled, runtimeId, scheduleInvalidate])
 
   // 同步当前 ChatView 的顶栏让位标记（只作用于本对话 surface，卸载或无条目时立刻清除）。
   useLayoutEffect(() => {
@@ -770,8 +876,8 @@ function TimelineOverlay() {
     return undefined
   }, [visible, runtimeId])
 
-  // 跟随本对话滚动位置高亮当前提问；viewport 延迟挂载或重挂载时自动重新绑定监听。
-  useEffect(() => {
+  // 首次绘制和临时 ID 转正式行号时，在绘制前同步高亮，避免计数与选中项闪烁。
+  useLayoutEffect(() => {
     if (!visible) {
       setActiveKey(null)
 
@@ -959,7 +1065,7 @@ function TimelineOverlay() {
           : Math.min(entries.length - 1, Math.max(0, activeIndex + delta))
       const target = entries[nextIndex]
 
-      if (target && target.rowId !== null) {
+      if (target && (target.rowId !== null || target.messageId)) {
         void jumpTo(target)
       }
     },
@@ -1117,7 +1223,7 @@ export default {
     ctx.register({
       id: 'bar',
       area: CHAT_OVERLAY_AREA,
-      render: () => jsx(TimelineOverlay, {})
+      render: () => jsx(TimelineOverlay, { scheduleInvalidate })
     })
   }
 }

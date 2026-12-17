@@ -720,3 +720,147 @@ test('switching runtimeId immediately replaces chips without stale leak and busy
   ])
 })
 
+
+function liveChat(h, sessionId, busy = false) {
+  const Overlay = h.registrations[0].render
+  const view = (id, running) => runtime.jsxs('div', {
+    'data-chat-surface': '',
+    children: [
+      runtime.jsx('div', { 'data-slot': 'aui_thread-viewport', 'data-following': 'true' }, id),
+      runtime.jsx(h.OverlayContext.Provider, {
+        value: { sessionId: id, busy: running, focused: true, landing: false, width: 720 },
+        children: runtime.jsx(Overlay, {})
+      })
+    ]
+  })
+  const { container, rerender } = render(view(sessionId, busy))
+  const viewport = () => container.querySelector('[data-slot="aui_thread-viewport"]')
+  const prompt = (id, text) => {
+    const node = document.createElement('div')
+    node.dataset.role = 'user'
+    node.dataset.slot = 'aui_user-message-root'
+    node.dataset.messageId = id
+    const body = document.createElement('span')
+    body.dataset.slot = 'aui_user-message-text'
+    body.textContent = text
+    node.append(body, '编辑')
+    viewport().append(node)
+    return node
+  }
+  return {
+    container, viewport, prompt,
+    texts: () => [...container.querySelectorAll('.ct-chip-t')].map(n => n.textContent),
+    change: (running, id = sessionId) => rerender(view(id, running))
+  }
+}
+
+test('first prompt appears and jumps before any history row, survives stale history, then binds the receipt', async () => {
+  const h = createHarness()
+  activeDisposers.push(h.disposeAll)
+  const chat = liveChat(h, 'first', true)
+  await waitFor(() => assert.equal(h.calls.request.length, 1))
+  chat.prompt('user-turn1', '正在运行')
+  await waitFor(() => assert.deepEqual(chat.texts(), ['正在运行']))
+  const jumps = []
+  chat.viewport().addEventListener('hermes:timeline-reveal', event => {
+    jumps.push([event.detail.id, event.detail.rowId])
+    event.detail.complete(event.detail.id)
+  })
+  chat.viewport().scrollTo = () => {}
+  fireEvent.click(chat.container.querySelector('.ct-chip'))
+  assert.deepEqual(jumps, [['user-turn1', undefined]])
+  await act(async () => {
+    h.emitEvent('message.start', { session_id: 'first' })
+    await new Promise(resolve => setTimeout(resolve, 230))
+  })
+  assert.deepEqual(chat.texts(), ['正在运行'])
+  h.historyBySession.set('first', [
+    { role: 'user', row_id: 9, text: '正在运行（已保存）', display_metadata: '{"submission_id":"turn1"}' }
+  ])
+  chat.change(false)
+  h.emitEvent('message.complete', { session_id: 'first' })
+  assert.deepEqual(chat.texts(), ['正在运行'])
+  await waitFor(() => assert.deepEqual(chat.texts(), ['正在运行（已保存）']))
+  fireEvent.click(chat.container.querySelector('.ct-chip'))
+  assert.deepEqual(jumps.at(-1), ['history:9', 9])
+  assert.equal(h.calls.request.length, 3) // initial, start, combined busy + completion
+})
+
+test('repeated prompts keep distinct occurrences and highlight the live one, with no duplicates after sync', async () => {
+  const first = { role: 'user', row_id: 10, text: '继续' }
+  const h = createHarness({ histories: { repeat: [first] } })
+  activeDisposers.push(h.disposeAll)
+  const chat = liveChat(h, 'repeat')
+  await waitFor(() => assert.deepEqual(chat.texts(), ['继续']))
+  chat.prompt('history-synthetic-user-row-10', '继续')
+  chat.change(true)
+  chat.prompt('user-next', '继续')
+  const rail = document.createElement('div')
+  rail.dataset.slot = 'thread-timeline'
+  rail.innerHTML = '<button data-timeline-id="user-next" aria-current="location" aria-label="继续"></button>'
+  chat.viewport().after(rail)
+  await waitFor(() => {
+    assert.deepEqual(chat.texts(), ['继续', '继续'])
+    assert.equal(chat.container.querySelector('.ct-pos')?.textContent, '2/2')
+  })
+  h.historyBySession.set('repeat', [first, { ...first, row_id: 11 }])
+  await waitFor(() => assert.ok(chat.container.querySelector('[data-ct-key="row:11"]')))
+  assert.deepEqual(chat.texts(), ['继续', '继续'])
+  assert.equal(chat.container.querySelector('.ct-pos').textContent, '2/2')
+})
+
+test('rejects drafts, notifications and rolled back sends, isolates panes and runtime changes', async () => {
+  const h = createHarness()
+  activeDisposers.push(h.disposeAll)
+  const a = liveChat(h, 'A', true)
+  const b = liveChat(h, 'B', true)
+  a.viewport().innerHTML = '<textarea>草稿</textarea><div data-role="assistant" data-message-id="user-fake">回复</div>'
+  a.prompt('user-note', '[IMPORTANT: Background process finished]')
+  const turn = a.prompt('user-a', '第一问')
+  b.prompt('user-b', '另一个窗口')
+  await waitFor(() => {
+    assert.deepEqual(a.texts(), ['第一问'])
+    assert.deepEqual(b.texts(), ['另一个窗口'])
+  })
+  const correction = a.prompt('user-followup', '补充')
+  await waitFor(() => assert.deepEqual(a.texts(), ['第一问', '补充']))
+  correction.remove()
+  await waitFor(() => assert.deepEqual(a.texts(), ['第一问']))
+  turn.remove()
+  await waitFor(() => assert.deepEqual(a.texts(), []))
+  b.change(true, 'C')
+  assert.deepEqual(b.texts(), [])
+  b.prompt('user-c', '切换会话')
+  await waitFor(() => assert.deepEqual(b.texts(), ['切换会话']))
+})
+
+test('shows a send before runtime binding, preserves it on binding, and ignores queued messages', async () => {
+  const h = createHarness()
+  activeDisposers.push(h.disposeAll)
+  const chat = liveChat(h, null, true)
+  chat.prompt('user-queued-other', '排队中')
+  chat.prompt('user-send', '新对话')
+  await waitFor(() => assert.deepEqual(chat.texts(), ['新对话']))
+  assert.equal(h.calls.request.length, 0)
+  chat.change(true, 'bound')
+  chat.prompt('user-send', '新对话')
+  await waitFor(() => assert.deepEqual(chat.texts(), ['新对话']))
+  assert.equal(h.calls.request[0].params.session_id, 'bound')
+})
+
+test('a new occurrence without an anchor cannot merge into an older identical prompt', async () => {
+  const h = createHarness({ histories: { old: [{ role: 'user', row_id: 20, text: '继续' }] } })
+  activeDisposers.push(h.disposeAll)
+  const chat = liveChat(h, 'old')
+  await waitFor(() => assert.deepEqual(chat.texts(), ['继续']))
+  chat.prompt('user-later', '继续')
+  await waitFor(() => assert.deepEqual(chat.texts(), ['继续', '继续']))
+  chat.change(true)
+  assert.deepEqual(chat.texts(), ['继续', '继续'])
+  h.historyBySession.set('old', [
+    { role: 'user', row_id: 20, text: '继续' },
+    { role: 'user', row_id: 22, text: '继续', display_metadata: { submission_id: 'later' } }
+  ])
+  await waitFor(() => assert.ok(chat.container.querySelector('[data-ct-key="row:22"]')))
+  assert.deepEqual(chat.texts(), ['继续', '继续'])
+})

@@ -1,6 +1,6 @@
 name: conversation-timeline
-version: "1.0.0"
-description: "Question timeline chips above the Hermes Desktop chat: jump to any earlier user message, follow the active turn, star favorites, and copy a message."
+version: "1.1.0"
+description: "Question timeline strip above each Hermes Desktop chat: numbered chips for the conversation's user prompts, click to jump, follow the reading position, previous/next navigation and just-sent prompts shown immediately. Desktop-only; no agent tools, hooks or env vars."
 author: Azawa
 homepage: https://github.com/Azawa2000/hermes-conversation-timeline
 license: MIT
